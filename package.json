@@ -1,0 +1,36 @@
+{
+	"name": "pi-anthropic-progress-updates",
+	"version": "0.1.0",
+	"description": "pi extension: shows the progress updates that Claude writes before tool calls and pi hides as thinking, and adds a send_user_message tool for text the user must read in full",
+	"keywords": [
+		"pi-package",
+		"pi-extension",
+		"anthropic",
+		"claude",
+		"progress-updates",
+		"narration",
+		"thinking"
+	],
+	"license": "MIT",
+	"author": "Johan Ekenberg",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ekenberg/pi-anthropic-progress-updates.git"
+	},
+	"type": "module",
+	"scripts": {
+		"test": "node --import ./test/host-hooks.mjs --test test/*.test.ts",
+		"typecheck": "node scripts/typecheck.mjs",
+		"check:sessions": "node scripts/check-sessions.ts"
+	},
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*",
+		"typebox": "*"
+	}
+}
