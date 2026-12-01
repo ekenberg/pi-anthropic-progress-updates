@@ -1,6 +1,6 @@
 {
 	"name": "pi-anthropic-progress-updates",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "pi extension: shows the progress updates that Claude writes before tool calls and pi hides as thinking, and adds a send_user_message tool for text the user must read in full",
 	"keywords": [
 		"pi-package",

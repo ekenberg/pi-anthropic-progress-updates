@@ -16,7 +16,13 @@ const NOTE = "The capture is done. Unplug the device next.";
 const REASONING = "Decide what to tell the user.";
 
 /** A session with the extension, a scripted provider with a Claude-named and another model, and one harmless tool. */
-async function startSession(options: { mode: "tui" | "print"; model?: "claude" | "other"; excludeTools?: string[] }) {
+async function startSession(options: {
+	mode: "tui" | "print";
+	model?: "claude" | "other";
+	excludeTools?: string[];
+	/** Reopen the conversation of an earlier session of this test, in its directory. */
+	reopen?: { sessionManager: unknown; dir: string };
+}) {
 	const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = await import(
 		"@earendil-works/pi-coding-agent"
 	);
@@ -24,7 +30,7 @@ async function startSession(options: { mode: "tui" | "print"; model?: "claude" |
 	const { Type } = await import("typebox");
 	const { default: extension } = await import("../index.ts");
 
-	const dir = mkdtempSync(join(tmpdir(), "pi-progress-updates-test-"));
+	const dir = options.reopen?.dir ?? mkdtempSync(join(tmpdir(), "pi-progress-updates-test-"));
 	const faux = fauxProvider({ provider: "scripted", models: [{ id: "claude-scripted" }, { id: "other-scripted" }] });
 	const settingsManager = SettingsManager.inMemory({});
 	const resourceLoader = new DefaultResourceLoader({
@@ -58,7 +64,8 @@ async function startSession(options: { mode: "tui" | "print"; model?: "claude" |
 		model: models[options.model ?? "claude"],
 		resourceLoader,
 		settingsManager,
-		sessionManager: SessionManager.inMemory(dir),
+		sessionManager:
+			(options.reopen?.sessionManager as ReturnType<typeof SessionManager.inMemory>) ?? SessionManager.inMemory(dir),
 		noTools: "builtin",
 		excludeTools: options.excludeTools,
 	});
@@ -70,6 +77,7 @@ async function startSession(options: { mode: "tui" | "print"; model?: "claude" |
 		faux,
 		models,
 		errors,
+		dir,
 		close: () => {
 			session.dispose();
 			rmSync(dir, { recursive: true, force: true });
@@ -164,13 +172,94 @@ test("pi runs the tool and returns the confirmation to the model", { skip: SKIP_
 	}
 });
 
-test("pi withdraws the tool for another model and declares it again for Claude", { skip: SKIP_WITHOUT_HOST }, async () => {
+test("a conversation that has the tool keeps it when the model changes, and its tools never change", { skip: SKIP_WITHOUT_HOST }, async () => {
+	const { fauxAssistantMessage, getCurrentTools } = await import("@earendil-works/pi-ai");
+	const { session, faux, models, errors, close } = await startSession({ mode: "tui" });
+	try {
+		assert.ok(models.claude && models.other);
+		const declared: string[][] = [];
+		const record = (context: { messages: Parameters<typeof getCurrentTools>[0] }) => {
+			declared.push(getCurrentTools(context.messages).map((tool) => tool.name));
+			return fauxAssistantMessage("Done.");
+		};
+		faux.setResponses([record, record, record]);
+
+		await session.prompt("One.");
+		await session.setModel(models.other);
+		await session.prompt("Two.");
+		await session.setModel(models.claude);
+		await session.prompt("Three.");
+
+		assert.deepEqual(declared, Array(3).fill(["probe", SEND_USER_MESSAGE]));
+		// One system message, the initial one: no tool was added or removed along the way.
+		const systemEntries = session.sessionManager
+			.getBranch()
+			.filter((entry) => entry.type === "message" && entry.message.role === "system");
+		assert.equal(systemEntries.length, 1);
+		assert.deepEqual(errors, []);
+	} finally {
+		close();
+	}
+});
+
+test("before the first reply the tool follows the selected model", { skip: SKIP_WITHOUT_HOST }, async () => {
 	const { session, models, errors, close } = await startSession({ mode: "tui" });
 	try {
 		assert.ok(models.claude && models.other);
+		assert.deepEqual(session.getActiveToolNames(), ["probe", SEND_USER_MESSAGE]);
 		await session.setModel(models.other);
 		assert.deepEqual(session.getActiveToolNames(), ["probe"]);
 		assert.ok(!session.systemPrompt.includes(SEND_USER_MESSAGE));
+		await session.setModel(models.claude);
+		assert.deepEqual(session.getActiveToolNames(), ["probe", SEND_USER_MESSAGE]);
+		assert.deepEqual(errors, []);
+	} finally {
+		close();
+	}
+});
+
+test("a conversation that Claude replied in without the tool does not get it later", { skip: SKIP_WITHOUT_HOST }, async () => {
+	const { fauxAssistantMessage, getCurrentTools } = await import("@earendil-works/pi-ai");
+	// The conversation starts where the tool is hidden, as a session from before the install would.
+	const first = await startSession({ mode: "print" });
+	first.faux.setResponses([fauxAssistantMessage("Done.")]);
+	await first.session.prompt("One.");
+	first.session.dispose();
+
+	const reopen = { sessionManager: first.session.sessionManager, dir: first.dir };
+	const { session, faux, models, errors, close } = await startSession({ mode: "tui", reopen });
+	try {
+		assert.ok(models.claude && models.other);
+		assert.deepEqual(session.getActiveToolNames(), ["probe"]);
+		await session.setModel(models.other);
+		await session.setModel(models.claude);
+		let declared: string[] = [];
+		faux.setResponses([
+			(context) => {
+				declared = getCurrentTools(context.messages).map((tool) => tool.name);
+				return fauxAssistantMessage("Done.");
+			},
+		]);
+		await session.prompt("Two.");
+		assert.deepEqual(declared, ["probe"]);
+		const systemEntries = session.sessionManager
+			.getBranch()
+			.filter((entry) => entry.type === "message" && entry.message.role === "system");
+		assert.equal(systemEntries.length, 1, "the prompt and the tools of the conversation are unchanged");
+		assert.deepEqual(errors, []);
+	} finally {
+		close();
+	}
+});
+
+test("a conversation with another model gets the tool when Claude is selected for the first time", { skip: SKIP_WITHOUT_HOST }, async () => {
+	const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+	const { session, faux, models, errors, close } = await startSession({ mode: "tui", model: "other" });
+	try {
+		assert.ok(models.claude && models.other);
+		faux.setResponses([fauxAssistantMessage("Done.")]);
+		await session.prompt("One.");
+		assert.deepEqual(session.getActiveToolNames(), ["probe"]);
 		await session.setModel(models.claude);
 		assert.deepEqual(session.getActiveToolNames(), ["probe", SEND_USER_MESSAGE]);
 		assert.deepEqual(errors, []);

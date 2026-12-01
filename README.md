@@ -76,11 +76,35 @@ To keep the display but not the tool: start pi with `--exclude-tools send_user_m
 | Part | Active |
 | :--- | :--- |
 | Progress updates as reply text | Whenever a message contains one. They are stored as display-only session entries when the message ends, in every mode, and drawn in the terminal UI. |
-| `send_user_message` | In the terminal UI, while the selected model is a Claude model: provider `anthropic`, or a model id that contains `claude` (Bedrock, Vertex, OpenRouter, Copilot). Hidden from other models and in print, JSON and RPC mode, which includes subagent children. |
+| `send_user_message` | In the terminal UI, for conversations with a Claude model: provider `anthropic`, or a model id that contains `claude` (Bedrock, Vertex, OpenRouter, Copilot). Never in print, JSON and RPC mode, which includes subagent children. |
 
-The model rule is deliberately simple. Older Claude models that never summarize get the tool too, which costs
-a few prompt tokens and nothing else. A Claude model behind an id without `claude` in it (an alias, a pi
-virtual model) does not get the tool.
+A conversation gets the tool at its start, and then keeps it:
+
+- **A new session with a Claude model** has the tool from the first request.
+- **A session that started with another model** gets it when you select a Claude model for the first time.
+- **A conversation that has the tool keeps it** when you switch to another model and back.
+- **A session in which Claude already replied without the tool does not get it.** This is the case for every
+  session from before you installed the extension. Such a session still shows its progress updates.
+
+The reason is the prompt cache, see below. The model rule itself is deliberately simple. Older Claude models
+that never summarize get the tool too, which costs a few prompt tokens and nothing else. A Claude model behind
+an id without `claude` in it (an alias, a pi virtual model) does not get the tool.
+
+## Prompt cache
+
+The extension is built so that it never invalidates a provider's cache of a conversation with Claude.
+
+- **Progress updates** are session entries that pi never sends to the model, so requests are byte for byte what
+  they would be without the extension.
+- **The tool** is part of the tool list and the system prompt, which are the start of every request. Adding or
+  removing a tool in the middle of a conversation changes that start, and the provider then writes its cache
+  of the whole conversation again. On a long session that costs as much as sending everything uncached once.
+  This is why the tool joins a conversation only before a Claude model has replied in it, and is never
+  withdrawn afterwards.
+
+Measured on pi 1.7.0 with Claude Fable 5.2: reopening a session from before the install, and switching from
+Claude to another model and back, both read the full conversation from the cache, as they do without the
+extension.
 
 ## Limitations
 
@@ -88,8 +112,9 @@ virtual model) does not get the tool.
   full text, and the model decides when to use it. Nothing enforces the rules.
 - **`Thinking...` stays.** Pi still draws its label for the hidden thinking block below the progress update.
   With thinking shown, the progress update appears twice: as reply text and inside the thinking.
-- **Earlier sessions are not changed.** A progress update is stored when its message ends. Sessions recorded
-  before you installed the extension show their progress updates as thinking, as before.
+- **Earlier sessions are not changed.** A progress update is stored when its message ends, so the messages
+  recorded before you installed the extension show their progress updates as thinking, as before. New messages
+  in such a session are shown, but the session does not get the tool (see "When each part is active").
 - **Terminal UI only.** Print mode output is unchanged. JSON and RPC streams get one extra `entry_appended`
   event per progress update, and session files get the entries in every mode, so that a session opened later
   in the terminal UI shows them. HTML export is not tested.
@@ -112,8 +137,8 @@ handler runs before pi stores the message, so the entry is placed before it, liv
 
 `src/send-user-message.ts` registers the tool with `renderShell: "self"`, which lets it draw its argument as
 Markdown without the usual tool box. The tool is registered as `hidden` and re-registered as `model-only`
-while a Claude model is selected in the terminal UI (`src/activation.ts`). Pi's `--tools` and
-`--exclude-tools` options keep their effect.
+for the conversations described above (`src/activation.ts` reads the session transcript to decide). Pi's
+`--tools` and `--exclude-tools` options keep their effect.
 
 ## Development
 

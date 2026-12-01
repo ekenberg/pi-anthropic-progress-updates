@@ -7,7 +7,7 @@
  * https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5#user-facing-progress-updates
  */
 
-import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, Markdown, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type MessageToolExposure, messageToolExposure, type ModelRef } from "./activation.ts";
@@ -89,45 +89,32 @@ export function createSendUserMessageTool(exposure: MessageToolExposure, readSty
 }
 
 /**
- * Registers the tool and keeps it declared to Claude models in the terminal UI only.
- * See activation.ts for the rule.
+ * Registers the tool and declares it to the model where activation.ts says so: in the terminal
+ * UI, for conversations with Claude, without ever changing the tools of a cached conversation.
  */
 export function registerSendUserMessage(pi: ExtensionAPI): void {
 	const readStyle = createReplyStyleReader(pi);
 
-	// Registered at load, hidden. The mode and the model are known only at `session_start`, and
-	// with another model the tool would otherwise never be registered. Pi needs its renderer to
+	// Registered at load, hidden. Whether to declare it is known only at `session_start`, and a
+	// tool that is never declared would otherwise never be registered. Pi needs its renderer to
 	// draw earlier calls in a transcript, and it draws a resumed or reloaded transcript before
 	// `session_start`.
 	let registered: MessageToolExposure = "hidden";
 	pi.registerTool(createSendUserMessageTool(registered, readStyle));
 
-	/** Gives the tool the exposure that fits the mode and the model. */
-	const expose = (mode: string, model: ModelRef | undefined): MessageToolExposure => {
-		const exposure = messageToolExposure(mode, model);
-		if (exposure !== registered) {
-			// Tools cannot be unregistered. Registering again as "hidden" withdraws the tool; registering
-			// as "model-only" activates it like a new tool.
-			pi.registerTool(createSendUserMessageTool(exposure, readStyle));
-			registered = exposure;
-		}
-		return exposure;
+	/** Gives the tool the exposure that fits the mode, the model and the conversation. */
+	const expose = (ctx: ExtensionContext, model: ModelRef | undefined): void => {
+		const exposure = messageToolExposure(ctx.mode, model, ctx.sessionManager.getBranch(), SEND_USER_MESSAGE);
+		if (exposure === registered) return;
+		// Tools cannot be unregistered. Registering again as "hidden" withdraws the tool; registering
+		// as "model-only" activates it like a new tool. Pi's --tools and --exclude-tools options
+		// keep their effect: an excluded tool is not activated.
+		pi.registerTool(createSendUserMessageTool(exposure, readStyle));
+		registered = exposure;
 	};
 
-	pi.on("session_start", (_event, ctx) => {
-		expose(ctx.mode, ctx.model);
-	});
-	pi.on("model_select", (event, ctx) => {
-		expose(ctx.mode, event.model);
-	});
-	pi.on("session_tree", (_event, ctx) => {
-		if (expose(ctx.mode, ctx.model) !== "model-only") return;
-		// Pi has just restored the tool set of the target branch. A branch recorded while another
-		// model was selected lists the tool as removed, so activate it. Adding a tool keeps the
-		// rest of the restored tool set as it is. A tool excluded with --tools or --exclude-tools
-		// is not registered and stays out.
-		const active = pi.getActiveTools();
-		const isRegistered = pi.getAllTools().some((tool) => tool.name === SEND_USER_MESSAGE);
-		if (isRegistered && !active.includes(SEND_USER_MESSAGE)) pi.setActiveTools([...active, SEND_USER_MESSAGE]);
-	});
+	pi.on("session_start", (_event, ctx) => expose(ctx, ctx.model));
+	pi.on("model_select", (event, ctx) => expose(ctx, event.model));
+	// Navigating the session tree changes the conversation, and pi restores its tool set first.
+	pi.on("session_tree", (_event, ctx) => expose(ctx, ctx.model));
 }
