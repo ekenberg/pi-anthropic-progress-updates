@@ -3,8 +3,10 @@
 import { Buffer } from "node:buffer";
 import { findHostDir } from "../scripts/host.mjs";
 
-/** False when pi is not installed; tests that draw with pi's components skip then. */
+/** False when pi is not installed; tests that need pi's packages skip then. */
 export const hostAvailable: boolean = findHostDir() !== undefined;
+// A green run must not hide that most tests were skipped: REQUIRE_PI_HOST=1 turns the skip into a failure.
+if (!hostAvailable && process.env.REQUIRE_PI_HOST) throw new Error("REQUIRE_PI_HOST is set, but pi was not found");
 export const SKIP_WITHOUT_HOST = hostAvailable ? false : "pi is not installed on this machine";
 
 export function varint(value: number): Buffer {

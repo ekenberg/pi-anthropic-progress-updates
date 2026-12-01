@@ -23,7 +23,7 @@ A typical result: the model writes "do these three things, then answer", opens a
 only the dialog.
 
 To see how often this happened to you, run `npm run check:sessions` in a checkout of this repository. It
-counts progress updates in your session files and prints nothing else.
+counts the progress updates in your session files, per model, and reads nothing else.
 
 ## What the extension does
 
@@ -51,8 +51,10 @@ In a test with Claude Fable 5.2 (two prompts, two runs each, with and without th
 600 to 850 characters before a tool call arrived as a hidden summary of 176 to 300 characters in 4 of 4 runs
 without the extension, and in full through `send_user_message` in 4 of 4 runs with it.
 
-The extension does not change requests, stored messages or the model's context. The signed thinking blocks go
-back to the API unchanged, as Anthropic requires.
+Showing progress updates changes nothing that the model sees: no request and no stored message. The signed
+thinking blocks go back to the API unchanged, as Anthropic requires. The tool is declared to the model like
+any other tool: its description and three rules are added to the system prompt, and each call is a normal
+tool call in the conversation.
 
 ## Install
 
@@ -64,8 +66,10 @@ Then start pi, or run `/reload` in a running session. Developed and tested on pi
 dependencies.
 
 To try it for one session without installing: `pi -e git:github.com/ekenberg/pi-anthropic-progress-updates@live`.
+Do not combine this with an installed copy: two loaded copies store and show every progress update twice.
 
-To keep the display but not the tool: start pi with `--exclude-tools send_user_message`.
+To keep the display but not the tool: start pi with `--exclude-tools send_user_message`. Earlier
+`send_user_message` rows in a resumed session are then drawn as a plain tool call with its arguments.
 
 ## When each part is active
 
@@ -73,6 +77,10 @@ To keep the display but not the tool: start pi with `--exclude-tools send_user_m
 | :--- | :--- |
 | Progress updates as reply text | Whenever a message contains one. They are stored as display-only session entries when the message ends, in every mode, and drawn in the terminal UI. |
 | `send_user_message` | In the terminal UI, while the selected model is a Claude model: provider `anthropic`, or a model id that contains `claude` (Bedrock, Vertex, OpenRouter, Copilot). Hidden from other models and in print, JSON and RPC mode, which includes subagent children. |
+
+The model rule is deliberately simple. Older Claude models that never summarize get the tool too, which costs
+a few prompt tokens and nothing else. A Claude model behind an id without `claude` in it (an alias, a pi
+virtual model) does not get the tool.
 
 ## Limitations
 
@@ -82,9 +90,11 @@ To keep the display but not the tool: start pi with `--exclude-tools send_user_m
   With thinking shown, the progress update appears twice: as reply text and inside the thinking.
 - **Earlier sessions are not changed.** A progress update is stored when its message ends. Sessions recorded
   before you installed the extension show their progress updates as thinking, as before.
-- **Terminal UI only.** Print mode, JSON mode and RPC clients are unchanged. HTML export is not tested.
+- **Terminal UI only.** Print mode output is unchanged. JSON and RPC streams get one extra `entry_appended`
+  event per progress update, and session files get the entries in every mode, so that a session opened later
+  in the terminal UI shows them. HTML export is not tested.
 - **Plain Markdown.** Mermaid diagrams and Markdown transformers of other extensions are not applied to
-  progress updates and to `send_user_message` text.
+  progress updates and to `send_user_message` text. The `outputPad` and `markdown.codeBlockIndent` settings are.
 - **The detection reads an undocumented field.** See below. If Anthropic changes it, progress updates are
   shown as thinking again, as without the extension. `npm run check:sessions` shows whether that happened.
 
@@ -102,12 +112,14 @@ handler runs before pi stores the message, so the entry is placed before it, liv
 
 `src/send-user-message.ts` registers the tool with `renderShell: "self"`, which lets it draw its argument as
 Markdown without the usual tool box. The tool is registered as `hidden` and re-registered as `model-only`
-while a Claude model is selected in the terminal UI (`src/activation.ts`).
+while a Claude model is selected in the terminal UI (`src/activation.ts`). Pi's `--tools` and
+`--exclude-tools` options keep their effect.
 
 ## Development
 
 See [DEV.md](DEV.md). In short: `npm test` and `npm run typecheck`. Both borrow pi's packages from the pi
-installed on the machine. The repository itself has no dependencies.
+installed on the machine, and the tests include runs of the extension inside a real pi session with a
+scripted model. The repository itself has no dependencies.
 
 ## Credits
 

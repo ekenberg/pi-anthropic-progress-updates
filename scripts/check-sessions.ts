@@ -1,5 +1,5 @@
 /**
- * Counts progress updates in pi session files. Reads only, prints counts only.
+ * Counts progress updates in pi session files. Reads only; prints model names and counts only.
  *
  *   node scripts/check-sessions.ts [sessions directory]
  *
@@ -8,7 +8,7 @@
  * extension reads is still the one the API sends: every signature should have a kind.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PROGRESS_UPDATE_KIND, signatureBlockKind } from "../src/signature.ts";
@@ -24,11 +24,15 @@ interface ModelCounts {
 	updatesWithoutText: number;
 }
 
+/** Every .jsonl file under `dir`. Besides sessions, this includes the transcripts that subagents leave there. */
 function sessionFiles(dir: string): string[] {
 	return readdirSync(dir, { recursive: true, encoding: "utf8" })
 		.filter((name) => name.endsWith(".jsonl"))
 		.map((name) => join(dir, name));
 }
+
+/** The pi APIs that return Anthropic signatures. Other providers' signatures have no kind and are not counted. */
+const ANTHROPIC_APIS = new Set(["anthropic-messages", "bedrock-converse-stream"]);
 
 function count(files: string[]): Map<string, ModelCounts> {
 	const byModel = new Map<string, ModelCounts>();
@@ -42,7 +46,7 @@ function count(files: string[]): Map<string, ModelCounts> {
 			} catch {
 				continue;
 			}
-			if (message.role !== "assistant" || message.api !== "anthropic-messages") continue;
+			if (message.role !== "assistant" || !ANTHROPIC_APIS.has(message.api ?? "")) continue;
 			if (!Array.isArray(message.content)) continue;
 
 			const kinds = message.content
@@ -71,10 +75,14 @@ function count(files: string[]): Map<string, ModelCounts> {
 }
 
 const dir = process.argv[2] ?? join(homedir(), ".pi", "agent", "sessions");
+if (!existsSync(dir)) {
+	console.error(`No such directory: ${dir}`);
+	process.exit(1);
+}
 const files = sessionFiles(dir);
 const byModel = count(files);
 
-console.log(`${files.length} session files in ${dir}\n`);
+console.log(`${files.length} .jsonl files in ${dir}\n`);
 for (const [model, counts] of [...byModel].sort(([a], [b]) => a.localeCompare(b))) {
 	const kinds = [...counts.kinds]
 		.sort(([a], [b]) => a.localeCompare(b))

@@ -11,7 +11,8 @@
  * 2. It gives Claude a `send_user_message` tool for text the user must read in full, because the
  *    summary is all that any client receives of a progress update (src/send-user-message.ts).
  *
- * It does not change requests, stored messages or what the model sees of its own output.
+ * The display part changes nothing that the model sees: no request, no stored message. The
+ * tool is declared to the model like any other tool, with its description and usage rules.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

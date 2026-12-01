@@ -7,7 +7,7 @@
  * https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5#user-facing-progress-updates
  */
 
-import { defineTool, type ExtensionAPI, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, Markdown, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type MessageToolExposure, messageToolExposure, type ModelRef } from "./activation.ts";
@@ -20,27 +20,29 @@ import {
 	PROMPT_SNIPPET,
 	SEND_USER_MESSAGE,
 } from "./guidance.ts";
+import { createReplyStyleReader, type ReplyStyle, replyMarkdownTheme } from "./reply-style.ts";
 
 const parameters = Type.Object({
 	message: Type.String({ description: MESSAGE_PARAMETER_DESCRIPTION }),
 });
 
-/** The message drawn like a normal reply. Markdown takes its padding at construction, so the view keeps it. */
+/** The message drawn like a normal reply. Markdown takes its style at construction, so the view keeps it. */
 export class MessageView extends Markdown {
-	readonly outputPad: number;
+	readonly style: ReplyStyle;
 
-	constructor(outputPad: number) {
-		super("", outputPad, 0, getMarkdownTheme());
-		this.outputPad = outputPad;
+	constructor(style: ReplyStyle) {
+		super("", style.outputPad, 0, replyMarkdownTheme(style.codeBlockIndent));
+		this.style = style;
 	}
 }
 
-/** Draws the message, reusing the previous view of the same tool row while the padding is unchanged. */
-export function renderMessage(args: unknown, outputPad: number, lastComponent?: Component): MessageView {
-	const view =
-		lastComponent instanceof MessageView && lastComponent.outputPad === outputPad
-			? lastComponent
-			: new MessageView(outputPad);
+/** Draws the message, reusing the previous view of the same tool row while the style is unchanged. */
+export function renderMessage(args: unknown, style: ReplyStyle, lastComponent?: Component): MessageView {
+	const reusable =
+		lastComponent instanceof MessageView &&
+		lastComponent.style.outputPad === style.outputPad &&
+		lastComponent.style.codeBlockIndent === style.codeBlockIndent;
+	const view = reusable ? lastComponent : new MessageView(style);
 	view.setText(messageOf(args));
 	return view;
 }
@@ -57,7 +59,7 @@ export function renderResultLine(
 	return new Text(theme.fg("error", `${SEND_USER_MESSAGE} failed: ${reason}`), outputPad, 0);
 }
 
-export function createSendUserMessageTool(exposure: MessageToolExposure) {
+export function createSendUserMessageTool(exposure: MessageToolExposure, readStyle: () => ReplyStyle) {
 	return defineTool({
 		name: SEND_USER_MESSAGE,
 		label: "Send user message",
@@ -75,7 +77,9 @@ export function createSendUserMessageTool(exposure: MessageToolExposure) {
 			return { content: [{ type: "text", text: CONFIRMATION }], details: undefined };
 		},
 		renderCall(args, _theme, context) {
-			return renderMessage(args, context.outputPad, context.lastComponent);
+			// Pi passes the padding; the rest of the style comes from the settings.
+			const outputPad = context.outputPad === 0 ? 0 : 1;
+			return renderMessage(args, { ...readStyle(), outputPad }, context.lastComponent);
 		},
 		renderResult(result, _options, theme, context) {
 			const text = result.content.find((part) => part.type === "text")?.text;
@@ -89,30 +93,41 @@ export function createSendUserMessageTool(exposure: MessageToolExposure) {
  * See activation.ts for the rule.
  */
 export function registerSendUserMessage(pi: ExtensionAPI): void {
-	// Registered at load, hidden: pi draws a restored transcript before `session_start`, and the
-	// rows of earlier calls need the renderer by then. The mode and the model are known later.
-	let registered: MessageToolExposure = "hidden";
-	pi.registerTool(createSendUserMessageTool(registered));
+	const readStyle = createReplyStyleReader(pi);
 
-	const sync = (mode: string, model: ModelRef | undefined): void => {
+	// Registered at load, hidden. The mode and the model are known only at `session_start`, and
+	// with another model the tool would otherwise never be registered. Pi needs its renderer to
+	// draw earlier calls in a transcript, and it draws a resumed or reloaded transcript before
+	// `session_start`.
+	let registered: MessageToolExposure = "hidden";
+	pi.registerTool(createSendUserMessageTool(registered, readStyle));
+
+	/** Gives the tool the exposure that fits the mode and the model. */
+	const expose = (mode: string, model: ModelRef | undefined): MessageToolExposure => {
 		const exposure = messageToolExposure(mode, model);
 		if (exposure !== registered) {
 			// Tools cannot be unregistered. Registering again as "hidden" withdraws the tool; registering
 			// as "model-only" activates it like a new tool.
-			pi.registerTool(createSendUserMessageTool(exposure));
+			pi.registerTool(createSendUserMessageTool(exposure, readStyle));
 			registered = exposure;
 		}
-		// A transcript can record the tool as removed, from a time when another model was selected.
-		// Restoring that transcript leaves the tool inactive, so activate it. Adding a tool keeps
-		// the rest of the restored tool set as it is.
-		if (exposure === "model-only") {
-			const active = pi.getActiveTools();
-			if (!active.includes(SEND_USER_MESSAGE)) pi.setActiveTools([...active, SEND_USER_MESSAGE]);
-		}
+		return exposure;
 	};
 
-	pi.on("session_start", (_event, ctx) => sync(ctx.mode, ctx.model));
-	pi.on("model_select", (event, ctx) => sync(ctx.mode, event.model));
-	// Navigating the session tree restores the tool set of the target branch.
-	pi.on("session_tree", (_event, ctx) => sync(ctx.mode, ctx.model));
+	pi.on("session_start", (_event, ctx) => {
+		expose(ctx.mode, ctx.model);
+	});
+	pi.on("model_select", (event, ctx) => {
+		expose(ctx.mode, event.model);
+	});
+	pi.on("session_tree", (_event, ctx) => {
+		if (expose(ctx.mode, ctx.model) !== "model-only") return;
+		// Pi has just restored the tool set of the target branch. A branch recorded while another
+		// model was selected lists the tool as removed, so activate it. Adding a tool keeps the
+		// rest of the restored tool set as it is. A tool excluded with --tools or --exclude-tools
+		// is not registered and stays out.
+		const active = pi.getActiveTools();
+		const isRegistered = pi.getAllTools().some((tool) => tool.name === SEND_USER_MESSAGE);
+		if (isRegistered && !active.includes(SEND_USER_MESSAGE)) pi.setActiveTools([...active, SEND_USER_MESSAGE]);
+	});
 }

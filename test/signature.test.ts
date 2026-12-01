@@ -91,3 +91,29 @@ test("lengthDelimitedField returns the first match and rejects a broken tail", (
 	assert.equal(lengthDelimitedField(Buffer.concat([message, Buffer.from([0x1a, 0x05, 0x61])]), 3), undefined);
 	assert.equal(lengthDelimitedField(Buffer.alloc(0), 3), undefined);
 });
+
+test("never throws and finds no kind in random bytes", () => {
+	// A small deterministic generator, so that a failure can be reproduced.
+	let seed = 0x2f6e2b1;
+	const next = () => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return seed;
+	};
+	for (let round = 0; round < 200_000; round++) {
+		const bytes = Buffer.alloc(1 + (next() % 200));
+		for (let index = 0; index < bytes.length; index++) bytes[index] = next() >>> 24;
+		assert.equal(signatureBlockKind(bytes.toString("base64")), undefined, `round ${round}`);
+	}
+});
+
+test("never throws on a valid signature with one corrupted byte", () => {
+	const good = Buffer.from(signature("narration"), "base64");
+	for (let index = 0; index < good.length; index++) {
+		for (const value of [0x00, 0x7f, 0x80, 0xff]) {
+			const bytes = Buffer.from(good);
+			bytes[index] = value;
+			const kind = signatureBlockKind(bytes.toString("base64"));
+			assert.ok(kind === undefined || /^[a-z][a-z0-9_]*$/.test(kind), `byte ${index} = ${value}`);
+		}
+	}
+});

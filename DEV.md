@@ -24,28 +24,32 @@ npm run typecheck    # tsc against the types of the installed pi; downloads type
 npm run check:sessions [dir]   # counts progress updates in session files, read-only
 ```
 
-The repository has no dependencies and no `node_modules`. Tests that draw with pi's components, and the type
-check, borrow pi's packages from the pi installed on this machine (`scripts/host.mjs` finds it; set
-`PI_HOST_DIR` to override). Without an installed pi those tests are skipped and the type check fails.
+The repository has no dependencies and no `node_modules`. Tests that need pi's packages, and the type check,
+borrow them from the pi installed on this machine (`scripts/host.mjs` finds it; set `PI_HOST_DIR` to
+override). Without an installed pi those tests are skipped and the type check fails. `REQUIRE_PI_HOST=1 npm
+test` fails where it would skip; use it before a release, and expect `skipped 0`.
+
+`test/integration.test.ts` runs the extension in a real pi session (`createAgentSession`) with pi's scripted
+test provider as the model. It covers what a fake of pi's API cannot: that pi stores the entry before its
+message, that the model gets its thinking blocks back unchanged and never sees the entry, and that pi declares
+and withdraws the tool as the mode, the model and `--exclude-tools` require. It writes only to a temporary
+directory and makes no network request.
 
 `npm run check:sessions` is also the check for the signature layout: every thinking block should have the kind
 `thinking` or `narration`. A count under `unreadable` for a current model means the layout changed.
 
 ## What the tests do not cover
 
-The tests use a fake of pi's extension API. These points were checked by hand on pi 1.7.0 in a terminal
-(tmux) and need a new check when pi changes how sessions, tools or the transcript work:
+The integration tests have no terminal. These points were checked by hand on pi 1.7.0 in a terminal (tmux)
+and need a new check when pi changes how the transcript is drawn:
 
 | Check | How |
 | :--- | :--- |
-| The entry is stored before its assistant message | Run a prompt that produces a progress update, then read the session file: the `custom` entry is the parent of the assistant message. |
-| The thinking block goes back unchanged, and no entry text reaches the model | Log the request payload with a `before_provider_request` handler. |
 | The entry is drawn above `Thinking...` and the tool rows, live and after `pi --session <file>` | Look at the transcript. |
 | `send_user_message` text is drawn above an `ask_user_question` dialog | Ask for instructions followed by a question. |
 | Earlier `send_user_message` rows keep their rendering after resume, after `/reload` and with a non-Claude model | Scroll up. A row drawn as raw JSON means the tool was not registered when pi drew the transcript. |
-| The tool is declared for Claude only, and other active tools are untouched | Compare `pi.getActiveTools()` before and after `/model`. |
-| The tool is not declared in print mode | `pi -p` with a payload log. |
 | Resume and model switches add no tool changes to the session and keep the prompt cache | No new `system` entries in the session file, `cacheRead` stays high. |
+| A real API response is handled like the scripted one | Run a prompt that produces a progress update with a `before_provider_request` handler that logs the payload: the thinking block goes back unchanged. |
 
 A prompt that reliably produces a progress update on Fable 5.2: call a tool first, then ask for a status note
 of three sentences "as normal text" followed by another tool call in the same reply.
@@ -54,15 +58,23 @@ of three sentences "as normal text" followed by another tool call in the same re
 
 - **Custom entries, not a patched message component.** Drawing the progress update in place would need a
   patch of pi's `AssistantMessageComponent`. Entries use the documented API only. The cost: the `Thinking...`
-  label stays, and sessions recorded earlier are not covered.
+  label stays, sessions recorded earlier are not covered, and all entries of a message are drawn above the
+  whole message. The last point has no visible effect so far: in about 1,200 recorded messages with a progress
+  update, none also had a text block.
 - **Never turn the block into a `text` block.** The API checks the history against what it produced and
   drops later thinking blocks on a mismatch.
 - **`thinking.display` stays `"summarized"`.** `"updates"` would tell the kinds apart without reading the
   signature, but it changes every request, needs a beta header and removes the reasoning summaries.
-- **The tool is registered at load as `hidden`.** Pi draws a restored transcript before `session_start`, and
-  the rows of earlier calls need the renderer by then. Exposure is the switch, not the active tool set:
-  removing a tool from a restored tool set makes pi drop tools that have not registered yet (MCP).
+- **The tool is registered at load as `hidden`.** Pi needs the renderer to draw earlier calls in a transcript.
+  It draws a resumed or reloaded transcript before `session_start`, and with a non-Claude model the tool would
+  otherwise never be registered. Exposure is the switch, not the active tool set: removing a tool from a
+  restored tool set makes pi drop tools that have not registered yet (MCP). The one `setActiveTools` call, after
+  tree navigation, only adds the tool.
 - **`model-only` exposure.** A call from a codemode script adds no transcript row, so the message would not
   be shown while the tool reports that it was.
 - **Claude only, terminal UI only.** Other models do not summarize text before tool calls, and the rules
-  would cost them tokens for nothing. Other modes have no transcript where the message is drawn.
+  would cost them tokens for nothing. Other modes have no transcript where the message is drawn. The model
+  rule (provider `anthropic` or `claude` in the id) includes older Claude models that never summarize; a list
+  of affected models would need an update with every release.
+- **Entries are stored in every mode.** A print or JSON session can be opened in the terminal UI later. The
+  cost is one `entry_appended` event per progress update in JSON and RPC streams.

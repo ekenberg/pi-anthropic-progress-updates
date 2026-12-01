@@ -12,7 +12,8 @@ interface RegisteredTool {
 
 /**
  * The part of pi's extension API that the extension may use. Any other call fails the test:
- * the extension must not touch requests, stored messages or the model context.
+ * the extension must not touch requests or stored messages. How the real pi reacts to these
+ * calls is checked in integration.test.ts.
  */
 class FakePi {
 	readonly handlers = new Map<string, Handler[]>();
@@ -21,6 +22,8 @@ class FakePi {
 	readonly registrations: RegisteredTool[] = [];
 	readonly setActiveCalls: string[][] = [];
 	active: string[] = ["read", "bash"];
+	/** True when the user excluded the tool: pi then does not register it. */
+	excluded = false;
 
 	readonly api = new Proxy(
 		{
@@ -38,8 +41,9 @@ class FakePi {
 			registerTool: (tool: RegisteredTool) => {
 				this.registrations.push({ name: tool.name, exposure: tool.exposure });
 				this.active = this.active.filter((name) => name !== tool.name);
-				if (tool.exposure !== "hidden") this.active.push(tool.name);
+				if (tool.exposure !== "hidden" && !this.excluded) this.active.push(tool.name);
 			},
+			getAllTools: () => (this.excluded ? [] : this.registrations.slice(-1)),
 			getActiveTools: () => [...this.active],
 			setActiveTools: (names: string[]) => {
 				this.setActiveCalls.push(names);
@@ -147,7 +151,7 @@ test("keeps the tool hidden outside the terminal UI", { skip: SKIP_WITHOUT_HOST 
 	}
 });
 
-test("activates the tool again when a restored transcript left it inactive", { skip: SKIP_WITHOUT_HOST }, async () => {
+test("after tree navigation it activates the tool again if the restored branch left it inactive", { skip: SKIP_WITHOUT_HOST }, async () => {
 	const pi = await loadExtension();
 	await pi.emit("session_start", { reason: "startup" }, { mode: "tui", model: CLAUDE });
 	// Pi restores the tool set of a branch that was recorded while another model was selected.
@@ -155,4 +159,28 @@ test("activates the tool again when a restored transcript left it inactive", { s
 	await pi.emit("session_tree", {}, { mode: "tui", model: CLAUDE });
 	assert.deepEqual(pi.setActiveCalls, [["read", "bash", "edit", SEND_USER_MESSAGE]]);
 	assert.equal(pi.registrations.length, 2, "the tool is not registered again");
+});
+
+test("it changes the active tools only after tree navigation, and only when needed", { skip: SKIP_WITHOUT_HOST }, async () => {
+	const pi = await loadExtension();
+	await pi.emit("session_start", { reason: "startup" }, { mode: "tui", model: CLAUDE });
+	// Something else deactivated the tool. A model change must not put it back.
+	pi.active = ["read", "bash"];
+	await pi.emit("model_select", { model: CLAUDE, previousModel: CLAUDE }, { mode: "tui", model: CLAUDE });
+	await pi.emit("session_start", { reason: "startup" }, { mode: "tui", model: CLAUDE });
+	assert.deepEqual(pi.setActiveCalls, []);
+
+	pi.active = ["read", "bash", SEND_USER_MESSAGE];
+	await pi.emit("session_tree", {}, { mode: "tui", model: CLAUDE });
+	await pi.emit("session_tree", {}, { mode: "tui", model: OTHER });
+	assert.deepEqual(pi.setActiveCalls, [], "already active, or not wanted");
+});
+
+test("it never activates a tool that the user excluded", { skip: SKIP_WITHOUT_HOST }, async () => {
+	const pi = await loadExtension();
+	pi.excluded = true;
+	await pi.emit("session_start", { reason: "startup" }, { mode: "tui", model: CLAUDE });
+	await pi.emit("session_tree", {}, { mode: "tui", model: CLAUDE });
+	assert.deepEqual(pi.setActiveCalls, []);
+	assert.deepEqual(pi.active, ["read", "bash"]);
 });

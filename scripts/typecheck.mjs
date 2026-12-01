@@ -34,6 +34,7 @@ writeFileSync(
 			paths: {
 				"@earendil-works/pi-coding-agent": [join(modules, "@earendil-works", "pi-coding-agent", "dist", "index.d.ts")],
 				"@earendil-works/pi-tui": [join(modules, "@earendil-works", "pi-tui", "dist", "index.d.ts")],
+				"@earendil-works/pi-ai": [join(modules, "@earendil-works", "pi-ai", "dist", "index.d.ts")],
 				typebox: [join(modules, "typebox", "build", "index.d.mts")],
 			},
 		},
